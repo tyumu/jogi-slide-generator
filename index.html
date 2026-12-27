@@ -384,6 +384,59 @@
     </div>
   </div>
 
+  <!-- MP4 Export Options Modal -->
+  <div id="mp4OptionsModal" class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm hidden flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl w-full max-w-lg p-5 shadow-2xl space-y-4 max-h-[90vh] flex flex-col">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-bold text-slate-900">MP4書き出し設定</h3>
+        <button id="btnCloseMp4Options" type="button" class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+      </div>
+
+      <!-- Output Mode -->
+      <div class="space-y-1.5">
+        <div class="text-xs font-bold text-slate-700">① 出力形式</div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <label class="flex items-start gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50/60 transition">
+            <input type="radio" name="mp4Mode" value="merged" checked class="mt-0.5 accent-blue-600" />
+            <div>
+              <div class="text-xs font-bold text-slate-800">1本の動画にまとめる</div>
+              <div class="text-[10px] text-slate-500 mt-0.5">選択したページをつなげて1つの .mp4 で出力</div>
+            </div>
+          </label>
+          <label class="flex items-start gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer hover:bg-slate-50 has-[:checked]:border-blue-500 has-[:checked]:bg-blue-50/60 transition">
+            <input type="radio" name="mp4Mode" value="split" class="mt-0.5 accent-blue-600" />
+            <div>
+              <div class="text-xs font-bold text-slate-800">ページごとに分割</div>
+              <div class="text-[10px] text-slate-500 mt-0.5">1ページ＝1ファイルの .mp4 に分けて出力（複数はZIP）</div>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <!-- Page Selection -->
+      <div class="space-y-2 flex-1 min-h-0 flex flex-col">
+        <div class="flex items-center justify-between gap-2">
+          <div class="text-xs font-bold text-slate-700">② 書き出すページを選択</div>
+          <span id="mp4SelectionSummary" class="text-[11px] font-bold text-blue-700">選択中: 11枚（60.0秒）</span>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          <button id="btnMp4SelAll" type="button" class="px-2 py-1 text-[10px] font-semibold rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700">全選択</button>
+          <button id="btnMp4SelCurrent" type="button" class="px-2 py-1 text-[10px] font-semibold rounded-md bg-blue-100 hover:bg-blue-200 text-blue-800">今のページだけ</button>
+          <button id="btnMp4SelProg" type="button" class="px-2 py-1 text-[10px] font-semibold rounded-md bg-emerald-100 hover:bg-emerald-200 text-emerald-800">プログラミングのみ</button>
+          <button id="btnMp4SelGraphic" type="button" class="px-2 py-1 text-[10px] font-semibold rounded-md bg-violet-100 hover:bg-violet-200 text-violet-800">グラフィックのみ</button>
+          <button id="btnMp4SelLinks" type="button" class="px-2 py-1 text-[10px] font-semibold rounded-md bg-amber-100 hover:bg-amber-200 text-amber-800">リンク・QRのみ</button>
+          <button id="btnMp4SelNone" type="button" class="px-2 py-1 text-[10px] font-semibold rounded-md bg-slate-100 hover:bg-red-50 hover:text-red-600 text-slate-600">全解除</button>
+        </div>
+        <div id="mp4PageCheckList" class="border border-slate-200 rounded-xl p-2 space-y-1 overflow-y-auto custom-scroll max-h-56 bg-slate-50/50"></div>
+      </div>
+
+      <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+        <button id="btnCancelMp4Options" type="button" class="px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50">キャンセル</button>
+        <button id="btnStartMp4Export" type="button" class="px-4 py-1.5 text-xs font-bold rounded-lg bg-blue-600 text-white hover:bg-blue-700 shadow-sm">書き出し開始</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Export Progress Modal -->
   <div id="exportModal" class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm hidden flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl w-full max-w-md p-5 shadow-2xl space-y-4">
@@ -2602,24 +2655,65 @@
     }
 
     // =========================================================================
-    // MP4 Exporter (WebCodecs H.264 + mp4-muxer, with MediaRecorder fallback)
+    // MP4 Exporter (Merged / Per-Page Split / Arbitrary Page Selection)
     // =========================================================================
-    async function exportMp4() {
+    let mp4SelectedUids = new Set();
+
+    function updateMp4SelectionSummary() {
+      const selected = state.slides.filter(s => mp4SelectedUids.has(s.uid));
+      const sec = selected.reduce((acc, s) => acc + Number(s.duration || 0), 0);
+      document.getElementById('mp4SelectionSummary').textContent = `選択中: ${selected.length}枚（合計 ${sec.toFixed(1)}秒）`;
+      const startBtn = document.getElementById('btnStartMp4Export');
+      startBtn.disabled = selected.length === 0;
+      startBtn.classList.toggle('opacity-50', selected.length === 0);
+    }
+
+    function renderMp4PageCheckList() {
+      const list = document.getElementById('mp4PageCheckList');
+      list.innerHTML = '';
+      state.slides.forEach((slide, idx) => {
+        const pm = PART_META[slide.partId];
+        const checked = mp4SelectedUids.has(slide.uid);
+        const row = document.createElement('label');
+        row.className = 'flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-blue-50/40 cursor-pointer text-xs';
+        row.innerHTML = `
+          <div class="flex items-center gap-2 min-w-0">
+            <input type="checkbox" ${checked ? 'checked' : ''} class="w-4 h-4 accent-blue-600 rounded shrink-0" />
+            <span class="font-bold text-slate-500 shrink-0">P${idx + 1}</span>
+            <span class="text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${pm.badgeClass}">${pm.name}</span>
+            <span class="truncate text-slate-800 font-medium">${slide.title}</span>
+          </div>
+          <span class="text-[11px] font-semibold text-slate-500 shrink-0">${Number(slide.duration).toFixed(1)}秒</span>
+        `;
+        row.querySelector('input').addEventListener('change', (e) => {
+          if (e.target.checked) mp4SelectedUids.add(slide.uid);
+          else mp4SelectedUids.delete(slide.uid);
+          updateMp4SelectionSummary();
+        });
+        list.appendChild(row);
+      });
+      updateMp4SelectionSummary();
+    }
+
+    function openMp4OptionsModal() {
       stopStageAnim();
-      state.cancelExportFlag = false;
+      mp4SelectedUids = new Set(state.slides.map(s => s.uid));
+      renderMp4PageCheckList();
+      document.getElementById('mp4OptionsModal').classList.remove('hidden');
+    }
+
+    function sanitizeFilename(name) {
+      return String(name || 'slide').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, '_');
+    }
+
+    // Encode an array of { slide, pageNum } into a single MP4 (or fallback WebM) Blob
+    async function encodeSlidesToMp4Blob(entries, useCrossfade, onProgress) {
       const W = 1280;
       const H = 720;
       const FPS = 30;
-      const totalSec = getTotalDuration();
+      const totalSec = entries.reduce((acc, e) => acc + Number(e.slide.duration || 0), 0);
       const totalFrames = Math.max(1, Math.round(totalSec * FPS));
-
       const hasWebCodecs = typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined' && typeof Mp4Muxer !== 'undefined';
-
-      showExportModal(
-        'MP4動画を書き出し中...',
-        hasWebCodecs ? 'H.264 エンコーダーを初期化しています...' : 'ブラウザ録画モードで書き出しを準備しています...',
-        true
-      );
 
       const mainCanvas = document.createElement('canvas');
       mainCanvas.width = W;
@@ -2664,11 +2758,11 @@
           });
 
           let globalFrame = 0;
-          const crossfadeDur = state.crossfade ? 0.22 : 0;
+          const crossfadeDur = (useCrossfade && entries.length > 1) ? 0.22 : 0;
 
-          for (let sIdx = 0; sIdx < state.slides.length; sIdx++) {
+          for (let sIdx = 0; sIdx < entries.length; sIdx++) {
             if (state.cancelExportFlag) break;
-            const slide = state.slides[sIdx];
+            const { slide, pageNum } = entries[sIdx];
             const slideFrames = Math.max(1, Math.round(Number(slide.duration) * FPS));
             const hasPrev = sIdx > 0 && crossfadeDur > 0;
 
@@ -2706,8 +2800,9 @@
 
               globalFrame++;
               if (globalFrame % 6 === 0 || globalFrame === totalFrames) {
-                const pct = (globalFrame / totalFrames) * 95;
-                updateExportProgress(pct, `P${sIdx + 1} ${slide.title} をエンコード中...`, `${globalFrame} / ${totalFrames} フレーム`);
+                if (onProgress) {
+                  onProgress(globalFrame / totalFrames, `P${pageNum} ${slide.title} をエンコード中...`, `${globalFrame} / ${totalFrames} フレーム`);
+                }
                 while (encoder.encodeQueueSize > 8) {
                   await new Promise(r => setTimeout(r, 15));
                 }
@@ -2718,86 +2813,153 @@
 
           if (state.cancelExportFlag) {
             encoder.close();
-            hideExportModal();
-            showToast('MP4書き出しをキャンセルしました');
-            return;
+            return null;
           }
 
-          updateExportProgress(97, 'MP4ファイルを仕上げています...');
           await encoder.flush();
           encoder.close();
           muxer.finalize();
-
-          const { buffer } = muxer.target;
-          const blob = new Blob([buffer], { type: 'video/mp4' });
-          updateExportProgress(100, '完了しました！');
-          downloadBlob(blob, 'じょぎ紹介動画.mp4');
-          setTimeout(() => {
-            hideExportModal();
-            showToast('MP4動画を書き出しました！');
-          }, 400);
-          return;
+          return { blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }), ext: 'mp4' };
         } catch (err) {
           console.warn('WebCodecs MP4 failed, falling back to MediaRecorder:', err);
         }
       }
 
-      try {
-        const mimeOptions = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'];
-        const mime = mimeOptions.find(m => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) || 'video/webm';
-        const ext = mime.includes('mp4') ? 'mp4' : 'webm';
-        const stream = mainCanvas.captureStream(FPS);
-        const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 5_000_000 });
-        const chunks = [];
-        recorder.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data); };
+      // Fallback: MediaRecorder
+      const mimeOptions = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'];
+      const mime = mimeOptions.find(m => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) || 'video/webm';
+      const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+      const stream = mainCanvas.captureStream(FPS);
+      const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 5_000_000 });
+      const chunks = [];
+      recorder.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data); };
+      const stoppedPromise = new Promise(res => { recorder.onstop = res; });
+      recorder.start();
 
-        const stoppedPromise = new Promise(res => { recorder.onstop = res; });
-        recorder.start();
+      const startWall = performance.now();
+      let activeIdx = -1;
 
-        const startWall = performance.now();
-        let activeSlideIdx = -1;
-
-        while (!state.cancelExportFlag) {
-          const elapsed = (performance.now() - startWall) / 1000;
-          if (elapsed >= totalSec) break;
-          const info = getSlideAtGlobalTime(elapsed);
-          if (info.index !== activeSlideIdx) {
-            activeSlideIdx = info.index;
-            state.slides.forEach((s, idx) => {
-              s.slots.forEach(sl => {
-                if (sl.mode === 'custom' && sl.mediaType === 'video' && sl.videoEl) {
-                  if (idx === activeSlideIdx) {
-                    sl.videoEl.currentTime = sl.trimStart || 0;
-                    sl.videoEl.play().catch(() => {});
-                  } else {
-                    sl.videoEl.pause();
-                  }
-                }
-              });
-            });
+      while (!state.cancelExportFlag) {
+        const elapsed = (performance.now() - startWall) / 1000;
+        if (elapsed >= totalSec) break;
+        let acc = 0;
+        let curIdx = entries.length - 1;
+        let localT = 0;
+        for (let i = 0; i < entries.length; i++) {
+          const d = Number(entries[i].slide.duration);
+          if (elapsed < acc + d || i === entries.length - 1) {
+            curIdx = i;
+            localT = Math.max(0, elapsed - acc);
+            break;
           }
-          renderSlideToCanvas(mainCtx, info.slide, W, H, info.localTime, true);
-          updateExportProgress((elapsed / totalSec) * 98, `録画中: P${info.index + 1} ${info.slide.title}`, `${elapsed.toFixed(1)}秒 / ${totalSec.toFixed(1)}秒`);
-          await new Promise(r => requestAnimationFrame(r));
+          acc += d;
         }
-
-        recorder.stop();
-        await stoppedPromise;
-        syncPreviewVideosForSlide(-1);
-
-        if (state.cancelExportFlag) {
-          hideExportModal();
-          showToast('動画書き出しをキャンセルしました');
-          return;
+        const { slide, pageNum } = entries[curIdx];
+        if (curIdx !== activeIdx) {
+          activeIdx = curIdx;
+          entries.forEach((en, idx) => {
+            en.slide.slots.forEach(sl => {
+              if (sl.mode === 'custom' && sl.mediaType === 'video' && sl.videoEl) {
+                if (idx === activeIdx) {
+                  sl.videoEl.currentTime = sl.trimStart || 0;
+                  sl.videoEl.play().catch(() => {});
+                } else {
+                  sl.videoEl.pause();
+                }
+              }
+            });
+          });
         }
-        const blob = new Blob(chunks, { type: mime });
-        downloadBlob(blob, `じょぎ紹介動画.${ext}`);
-        hideExportModal();
-        showToast(`${ext.toUpperCase()}動画を書き出しました！`);
+        renderSlideToCanvas(mainCtx, slide, W, H, localT, true);
+        if (onProgress) onProgress(elapsed / totalSec, `録画中: P${pageNum} ${slide.title}`, `${elapsed.toFixed(1)}秒 / ${totalSec.toFixed(1)}秒`);
+        await new Promise(r => requestAnimationFrame(r));
+      }
+
+      recorder.stop();
+      await stoppedPromise;
+      syncPreviewVideosForSlide(-1);
+
+      if (state.cancelExportFlag) return null;
+      return { blob: new Blob(chunks, { type: mime }), ext };
+    }
+
+    async function exportMp4() {
+      const entries = state.slides
+        .map((slide, idx) => ({ slide, pageNum: idx + 1 }))
+        .filter(e => mp4SelectedUids.has(e.slide.uid));
+
+      if (entries.length === 0) {
+        showToast('書き出すページを1枚以上選択してください');
+        return;
+      }
+
+      const modeEl = document.querySelector('input[name="mp4Mode"]:checked');
+      const mode = modeEl ? modeEl.value : 'merged';
+
+      document.getElementById('mp4OptionsModal').classList.add('hidden');
+      stopStageAnim();
+      state.cancelExportFlag = false;
+
+      showExportModal(
+        mode === 'split' ? `ページ別MP4を書き出し中 (${entries.length}枚)...` : 'MP4動画を書き出し中...',
+        'エンコーダーを初期化しています...',
+        true
+      );
+
+      try {
+        if (mode === 'merged' || entries.length === 1) {
+          const result = await encodeSlidesToMp4Blob(entries, state.crossfade && entries.length > 1, (ratio, desc, detail) => {
+            updateExportProgress(ratio * 96, desc, detail);
+          });
+          if (!result || state.cancelExportFlag) {
+            hideExportModal();
+            showToast('MP4書き出しをキャンセルしました');
+            return;
+          }
+          const single = entries.length === 1;
+          const filename = single
+            ? `P${String(entries[0].pageNum).padStart(2, '0')}_${sanitizeFilename(entries[0].slide.title)}.${result.ext}`
+            : `じょぎ紹介動画.${result.ext}`;
+          updateExportProgress(100, '完了しました！');
+          downloadBlob(result.blob, filename);
+          setTimeout(() => {
+            hideExportModal();
+            showToast(`${filename} を書き出しました！`);
+          }, 350);
+        } else {
+          // Split mode: encode each page individually and bundle into a ZIP
+          const zip = new JSZip();
+          for (let i = 0; i < entries.length; i++) {
+            if (state.cancelExportFlag) break;
+            const entry = entries[i];
+            const res = await encodeSlidesToMp4Blob([entry], false, (ratio, desc, detail) => {
+              const overall = ((i + ratio) / entries.length) * 92;
+              updateExportProgress(overall, `[${i + 1}/${entries.length}] ${desc}`, detail);
+            });
+            if (!res || state.cancelExportFlag) break;
+            const fname = `P${String(entry.pageNum).padStart(2, '0')}_${sanitizeFilename(entry.slide.title)}.${res.ext}`;
+            zip.file(fname, res.blob);
+          }
+
+          if (state.cancelExportFlag) {
+            hideExportModal();
+            showToast('MP4書き出しをキャンセルしました');
+            return;
+          }
+
+          updateExportProgress(95, 'ページ別MP4をZIPにまとめています...');
+          const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+          updateExportProgress(100, '完了しました！');
+          downloadBlob(zipBlob, 'じょぎ紹介動画_ページ別.zip');
+          setTimeout(() => {
+            hideExportModal();
+            showToast(`${entries.length}ページ分のMP4をZIPで書き出しました！`);
+          }, 350);
+        }
       } catch (err) {
         console.error(err);
         hideExportModal();
-        showToast('動画の書き出しに対応していないブラウザ環境です（Chrome / Edge 推奨）');
+        showToast('動画の書き出し中にエラーが発生しました（Chrome / Edge 推奨）');
       }
     }
 
@@ -3032,7 +3194,39 @@
       });
 
       document.getElementById('btnExportPptx').addEventListener('click', exportPptx);
-      document.getElementById('btnExportMp4').addEventListener('click', exportMp4);
+      document.getElementById('btnExportMp4').addEventListener('click', openMp4OptionsModal);
+      document.getElementById('btnCloseMp4Options').addEventListener('click', () => {
+        document.getElementById('mp4OptionsModal').classList.add('hidden');
+      });
+      document.getElementById('btnCancelMp4Options').addEventListener('click', () => {
+        document.getElementById('mp4OptionsModal').classList.add('hidden');
+      });
+      document.getElementById('btnStartMp4Export').addEventListener('click', exportMp4);
+      document.getElementById('btnMp4SelAll').addEventListener('click', () => {
+        mp4SelectedUids = new Set(state.slides.map(s => s.uid));
+        renderMp4PageCheckList();
+      });
+      document.getElementById('btnMp4SelNone').addEventListener('click', () => {
+        mp4SelectedUids = new Set();
+        renderMp4PageCheckList();
+      });
+      document.getElementById('btnMp4SelCurrent').addEventListener('click', () => {
+        const cur = state.slides[state.currentSlideIdx];
+        mp4SelectedUids = cur ? new Set([cur.uid]) : new Set();
+        renderMp4PageCheckList();
+      });
+      document.getElementById('btnMp4SelProg').addEventListener('click', () => {
+        mp4SelectedUids = new Set(state.slides.filter(s => s.partId === 'prog').map(s => s.uid));
+        renderMp4PageCheckList();
+      });
+      document.getElementById('btnMp4SelGraphic').addEventListener('click', () => {
+        mp4SelectedUids = new Set(state.slides.filter(s => s.partId === 'graphic').map(s => s.uid));
+        renderMp4PageCheckList();
+      });
+      document.getElementById('btnMp4SelLinks').addEventListener('click', () => {
+        mp4SelectedUids = new Set(state.slides.filter(s => s.partId === 'links').map(s => s.uid));
+        renderMp4PageCheckList();
+      });
       document.getElementById('btnCancelExport').addEventListener('click', () => {
         state.cancelExportFlag = true;
       });
